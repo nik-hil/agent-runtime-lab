@@ -1,6 +1,6 @@
 # agent-runtime-lab
 
-An educational Go sandbox runner comparing Docker with explicit `runc` and gVisor with explicit `runsc`. Both use the same Docker lifecycle, image, workload and security settings. A small private test receiver demonstrates durable commits and safe retries; no real external business operations, orchestration platforms, AI agents or additional runtimes are included.
+An educational Go sandbox runner comparing Docker with explicit `runc` and gVisor with explicit `runsc`, extended with durable E2B task/job execution and multi-server orchestration. A small private test receiver demonstrates durable commits and safe retries. The Go application uses the standard library; M5 adds an explicitly started etcd quorum for shared ownership.
 
 ## Setup
 
@@ -175,3 +175,71 @@ never the host shell. The result carries stdout, stderr, exit code and output
 truncation. Command outcomes may be **uncertain** after timeouts: never retry
 side effects blindly. This is not yet a durable task queue or an agent loop.
 See [the M4.1 end-to-end experiment](docs/m4-sandbox-task-execution.md).
+
+## M4.2 — Durable execution intent and completion records
+
+`e2b-taskctl` records a stable task ID, command hash and owning sandbox in
+a private fsynced task journal **before** sending a command to E2B. Terminal
+process results are stored with exit code, bounded output and a local SHA-256
+integrity digest. Repeating a task ID returns its recorded status without
+reexecuting it; changed input is rejected. On daemon restart, interrupted
+RUNNING tasks become UNCERTAIN and are never automatically retried. Other
+tasks on the same VM are refused until uncertainty is investigated. This is
+not a durable queued scheduler or remote attestation of side effects.
+See [M4.2 design and live verification](docs/m4-durable-task-journal.md).
+
+## M4.3 — VM completion evidence and explicit task recovery
+
+Opt-in `e2b-taskctl --evidence` tasks use a source-built Go helper inside the
+owned E2B VM to persist a completion marker, captured output and a bounded
+artifact manifest. The host re-reads and verifies the evidence before storing
+the result. After a lost response or daemon crash, `e2b-taskctl --execute
+--task-id ID recover` can resolve an UNCERTAIN evidence task by inspecting its
+original VM, without rerunning the command. Missing or changed evidence stays
+uncertain. Configure fleetd with `--task-helper` to enable new evidence tasks.
+This is single-host observational evidence, not VM attestation or exactly-once
+external effects. See [M4.3 build, recovery experiment and limits](docs/m4-completion-evidence.md).
+
+If fleetd has already stopped, `fleetctl drain` cannot reach it. Run
+`e2b-fleet-cleanup --execute --state-file EXISTING_JOURNAL` with E2B credentials
+loaded to drain directly under the same exclusive journal lock. It confirms
+provider deletion before releasing reservations, preserves fleet/task history
+and needs no socket. See [cleanup without a daemon](docs/fleet-offline-cleanup.md).
+
+## Consolidated verification
+
+Run `./scripts/verify.sh all` on the configured lab server to verify formatting,
+vet, unit/race tests, Docker/runc + gVisor/runsc integration and the opt-in live
+E2B lifecycle/task/crash-recovery gate. The test owns its daemon and disposable
+journal and checks standalone cleanup. Use `./scripts/verify.sh e2b` for an
+Embed-only host, or `./scripts/verify.sh unit` without live infrastructure.
+See [complete commands, coverage and remaining implementation](docs/full-verification.md).
+
+## M4.4 — Asynchronous jobs and durable artifacts
+
+`e2b-jobctl submit` returns a durable queued acceptance while bounded workers
+execute evidence-backed commands independently of the client connection. Jobs
+share the synchronous task journal's VM fence, survive queued restarts, and
+support explicit cancellation and recovery. Interrupted dispatch is never
+automatically rerun. Verified completion bundles and artifact bytes are synced
+to private host storage before completion, survive VM deletion, and can be
+downloaded with integrity checks. No new services or runtimes are installed.
+
+See [M4.4 behavior and complete commands](docs/m4-async-jobs.md), and
+[the recorded verification status](docs/verification-status.md). The e2b
+verification mode now runs both M4.3 and M4.4 live gates; the all mode still
+requires Docker's gVisor runtime registration.
+
+## M5 — Multi-server scheduling, ownership and failover
+
+The cluster coordinator places async jobs across independent fleet servers
+using global tenant/node budgets and label matching. etcd leases and atomic
+ownership checks fence stale coordinators and workers. Only never-dispatched
+assignments move after worker loss; uncertain commands stay pinned. Completion
+requires verified artifact copies on distinct worker nodes, with download
+fallback and replica repair. API traffic uses mutual TLS.
+
+Run `./scripts/verify.sh cluster` for the complete M4 regression plus M5 live
+process-failover gate, or `./scripts/verify.sh quorum` for real etcd tests without
+E2B credentials. Both use the existing passwordless Docker sudo route and avoid
+the separate runsc prerequisite. See [M5 architecture, full commands and limits](docs/m5-multi-server.md).

@@ -25,10 +25,11 @@ const (
 )
 
 type Config struct {
-	APIURL   string
-	ProxyURL string
-	APIKey   string
-	TTL      int
+	APIURL     string
+	ProxyURL   string
+	APIKey     string
+	TTL        int
+	HelperPath string
 }
 
 type Result struct {
@@ -45,6 +46,8 @@ type Runner struct {
 	apiKey     string
 	ttl        int
 	client     *http.Client
+	helper     []byte
+	helperHash string
 }
 
 func loopbackURL(raw string) (string, error) {
@@ -73,9 +76,15 @@ func New(cfg Config) (*Runner, error) {
 	if cfg.APIKey == "" || cfg.TTL < 30 || cfg.TTL > 3600 {
 		return nil, errors.New("E2B key and TTL in [30,3600] required")
 	}
-	return &Runner{controlURL: control, proxyURL: proxy, apiKey: cfg.APIKey, ttl: cfg.TTL,
+	runner := &Runner{controlURL: control, proxyURL: proxy, apiKey: cfg.APIKey, ttl: cfg.TTL,
 		client: &http.Client{Transport: &http.Transport{Proxy: nil},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if cfg.HelperPath != "" {
+		if err := runner.loadHelper(cfg.HelperPath); err != nil {
+			return nil, err
+		}
+	}
+	return runner, nil
 }
 
 func validID(id string) bool {
@@ -132,6 +141,7 @@ type dataEvent struct {
 }
 type endEvent struct {
 	ExitCode *int   `json:"exitCode"`
+	Exited   bool   `json:"exited"`
 	Error    string `json:"error"`
 }
 type processEventParts struct {
@@ -160,8 +170,12 @@ func appendBounded(dst *bytes.Buffer, data []byte, remaining *int, truncated *bo
 }
 
 func (r *Runner) Run(ctx context.Context, id, command string) (Result, error) {
-	if !validID(id) || command == "" || len(command) > maxCommandBytes || strings.IndexByte(command, 0) >= 0 {
-		return Result{}, errors.New("invalid sandbox ID or command (maximum 4096 bytes)")
+	return r.run(ctx, id, command, maxCommandBytes)
+}
+
+func (r *Runner) run(ctx context.Context, id, command string, limit int) (Result, error) {
+	if !validID(id) || command == "" || len(command) > limit || strings.IndexByte(command, 0) >= 0 {
+		return Result{}, fmt.Errorf("invalid sandbox ID or command (maximum %d bytes)", limit)
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		return Result{}, errors.New("execution requires an explicit timeout")
@@ -254,13 +268,18 @@ func (r *Runner) Run(ctx context.Context, id, command string) (Result, error) {
 			// it treats nonzero exit codes as CommandExitError with the
 			// provider's error message attached.
 			//
-			// A missing exit code, or exit code 0 with an error, cannot be
-			// attested as a completed process result. Fail closed rather than
-			// retrying a potentially side-effecting command.
-			if !started || end.ExitCode == nil || (*end.ExitCode == 0 && end.Error != "") {
-				return Result{}, errors.New("command completion ambiguous (missing exit code or terminal error); do not retry blindly")
+			// exit_code is a non-optional proto3 scalar: ProtoJSON normally
+			// omits it when zero. Accept that default only with an explicit
+			// exited=true marker and no terminal error. An empty end event
+			// still provides insufficient evidence of process completion.
+			exitCode := 0
+			if end.ExitCode != nil {
+				exitCode = *end.ExitCode
 			}
-			result.ExitCode = *end.ExitCode
+			if !started || (end.ExitCode == nil && !end.Exited) || (exitCode == 0 && end.Error != "") {
+				return Result{}, errors.New("command completion ambiguous (missing exit evidence or terminal error); do not retry blindly")
+			}
+			result.ExitCode = exitCode
 			result.Stdout = strings.ToValidUTF8(out.String(), "\ufffd")
 			result.Stderr = strings.ToValidUTF8(errs.String(), "\ufffd")
 			return result, nil
