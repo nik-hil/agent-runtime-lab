@@ -2,6 +2,21 @@
 
 An educational Go sandbox runner comparing Docker with explicit `runc` and gVisor with explicit `runsc`, extended with durable E2B task/job execution and multi-server orchestration. A small private test receiver demonstrates durable commits and safe retries. The Go application uses the standard library; M5 adds an explicitly started etcd quorum for shared ownership.
 
+## For AI agents
+
+Before editing, read [AGENTS.md](AGENTS.md) and the [Go development rules](.cursor/rules/go-development.mdc).
+
+- **Trace a job.** Start with [async jobs and artifacts](docs/m4-async-jobs.md).
+  For scheduling, ownership, and failover, see [multi-server execution](docs/m5-multi-server.md).
+- **Handle uncertain results.** If a submit times out, check the original task
+  or job ID and inspect completion evidence. A lost response can hide a successful
+  execution. Never retry a side effect under a fresh ID just to clear uncertainty.
+- **Preserve isolation.** Keep credentials, the Docker socket, and sensitive
+  host directories out of sandbox workloads.
+- **Verify changes.** Start with `./scripts/verify.sh unit`. Use
+  [consolidated verification](#consolidated-verification) to select live tests.
+  Report which checks passed, failed, or were skipped and why.
+
 ## Setup
 
 Use a Linux Docker host with cgroups, a working Docker CLI, and both runtimes registered. Go 1.23+ and a C compiler are required for race-enabled tests. The Go application uses only the standard library. See [exact setup and cleanup](docs/setup.md); no script installs or reconfigures system services.
